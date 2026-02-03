@@ -2,20 +2,32 @@ package types
 
 import (
 	"bytes"
+	"encoding/binary"
 	"io"
+	"time"
 
+	btchash "github.com/btcsuite/btcd/chaincfg/chainhash"
+	btcdwire "github.com/btcsuite/btcd/wire"
 	"github.com/dominant-strategies/go-quai/common"
 	"github.com/dominant-strategies/go-quai/params"
-	ltchash "github.com/dominant-strategies/ltcd/chaincfg/chainhash"
-	ltcdwire "github.com/dominant-strategies/ltcd/wire"
+	"golang.org/x/crypto/scrypt"
 )
 
-// LitecoinHeaderWrapper wraps ltcdwire.BlockHeader to implement AuxHeaderData
+// Litecoin scrypt parameters
+const (
+	scryptN      = 1024
+	scryptR      = 1
+	scryptP      = 1
+	scryptKeyLen = 32
+)
+
+// LitecoinHeaderWrapper wraps btcdwire.BlockHeader to implement AuxHeaderData
+// Litecoin uses the same wire format as Bitcoin but with scrypt for PoW
 type LitecoinHeaderWrapper struct {
-	*ltcdwire.BlockHeader
+	*btcdwire.BlockHeader
 }
 
-func NewLitecoinHeaderWrapper(header *ltcdwire.BlockHeader) *LitecoinHeaderWrapper {
+func NewLitecoinHeaderWrapper(header *btcdwire.BlockHeader) *LitecoinHeaderWrapper {
 	return &LitecoinHeaderWrapper{BlockHeader: header}
 }
 
@@ -24,9 +36,20 @@ func (ltc *LitecoinHeaderWrapper) BlockHash() common.Hash {
 	return common.BytesToHash(blockHash[:]).Reverse()
 }
 
+// PowHash computes the scrypt hash used for Litecoin proof-of-work
 func (ltc *LitecoinHeaderWrapper) PowHash() common.Hash {
-	blockHash := ltc.BlockHeader.PowHash()
-	return common.BytesToHash(blockHash[:]).Reverse()
+	// Serialize the header to get the 80-byte header
+	var buf bytes.Buffer
+	ltc.BlockHeader.Serialize(&buf)
+	headerBytes := buf.Bytes()
+
+	// Compute scrypt hash with Litecoin parameters
+	hash, err := scrypt.Key(headerBytes, headerBytes, scryptN, scryptR, scryptP, scryptKeyLen)
+	if err != nil {
+		return common.Hash{}
+	}
+
+	return common.BytesToHash(hash).Reverse()
 }
 
 func (ltc *LitecoinHeaderWrapper) Serialize(wr io.Writer) error {
@@ -34,16 +57,24 @@ func (ltc *LitecoinHeaderWrapper) Serialize(wr io.Writer) error {
 }
 
 func (ltc *LitecoinHeaderWrapper) Deserialize(r io.Reader) error {
-	ltc.BlockHeader = &ltcdwire.BlockHeader{}
+	ltc.BlockHeader = &btcdwire.BlockHeader{}
 	return ltc.BlockHeader.Deserialize(r)
 }
 
-func NewLitecoinBlockHeader(version int32, prevBlockHash [32]byte, merkleRootHash [32]byte, time uint32, bits uint32, nonce uint32) *LitecoinHeaderWrapper {
-	prevHash := ltchash.Hash{}
+func NewLitecoinBlockHeader(version int32, prevBlockHash [32]byte, merkleRootHash [32]byte, timestamp uint32, bits uint32, nonce uint32) *LitecoinHeaderWrapper {
+	prevHash := btchash.Hash{}
 	copy(prevHash[:], prevBlockHash[:])
-	merkleRoot := ltchash.Hash{}
+	merkleRoot := btchash.Hash{}
 	copy(merkleRoot[:], merkleRootHash[:])
-	header := ltcdwire.NewBlockHeader(version, &prevHash, &merkleRoot, bits, nonce)
+
+	header := &btcdwire.BlockHeader{
+		Version:    version,
+		PrevBlock:  prevHash,
+		MerkleRoot: merkleRoot,
+		Timestamp:  time.Unix(int64(timestamp), 0),
+		Bits:       bits,
+		Nonce:      nonce,
+	}
 	return &LitecoinHeaderWrapper{BlockHeader: header}
 }
 
@@ -121,34 +152,47 @@ func (ltc *LitecoinHeaderWrapper) Copy() AuxHeaderData {
 // CoinbaseTx functions
 
 func NewLitecoinCoinbaseTx(height uint32, coinbaseOut []byte, auxMerkleRoot common.Hash, signatureTime uint32) []byte {
-	coinbaseTx := ltcdwire.NewMsgTx(2)
-	// Create the coinbase input with seal hash in scriptSig
+	// Build coinbase transaction manually to avoid dependency on ltcd wire
+	var buf bytes.Buffer
+
+	// Version (4 bytes, little-endian) - Litecoin uses version 2
+	binary.Write(&buf, binary.LittleEndian, int32(2))
+
+	// Input count (varint) - always 1 for coinbase
+	buf.WriteByte(0x01)
+
+	// Previous output hash (32 bytes of zeros for coinbase)
+	buf.Write(make([]byte, 32))
+
+	// Previous output index (4 bytes, 0xffffffff for coinbase)
+	binary.Write(&buf, binary.LittleEndian, uint32(0xffffffff))
+
+	// ScriptSig
 	scriptSig := BuildCoinbaseScriptSigWithNonce(height, 0, 0, auxMerkleRoot, params.MerkleSize, signatureTime)
-	coinbaseTx.AddTxIn(&ltcdwire.TxIn{
-		PreviousOutPoint: ltcdwire.OutPoint{
-			Hash:  ltchash.Hash{}, // Coinbase has no previous output
-			Index: 0xffffffff,     // Coinbase has no previous output
-		},
-		SignatureScript: scriptSig,
-		Sequence:        0xffffffff,
-	})
+	writeVarInt(&buf, uint64(len(scriptSig)))
+	buf.Write(scriptSig)
 
-	var buffer bytes.Buffer
-	// Always use non-witness serialization for the template
-	// The witness nonce will be added later if needed
-	coinbaseTx.SerializeNoWitness(&buffer)
-
-	// The empty serialization adds output count (1 byte = 0x00) + locktime (4 bytes) = 5 bytes
-	// We need to trim these before appending the real coinbaseOut
-	// Note: coinbaseOut already includes outputs AND locktime (from ExtractCoinbaseOutFromCoinbaseTx)
-	raw := buffer.Bytes()
-	if len(raw) < 5 {
-		return append([]byte{}, coinbaseOut...)
-	}
-
-	// Trim empty output count (1 byte) + locktime (4 bytes) = 5 bytes
-	trimmed := raw[:len(raw)-5]
+	// Sequence (4 bytes)
+	binary.Write(&buf, binary.LittleEndian, uint32(0xffffffff))
 
 	// Append coinbaseOut which contains [output count] [outputs] [locktime]
-	return append(trimmed, coinbaseOut...)
+	buf.Write(coinbaseOut)
+
+	return buf.Bytes()
+}
+
+// writeVarInt writes a variable length integer to the writer
+func writeVarInt(w *bytes.Buffer, val uint64) {
+	if val < 0xfd {
+		w.WriteByte(byte(val))
+	} else if val <= 0xffff {
+		w.WriteByte(0xfd)
+		binary.Write(w, binary.LittleEndian, uint16(val))
+	} else if val <= 0xffffffff {
+		w.WriteByte(0xfe)
+		binary.Write(w, binary.LittleEndian, uint32(val))
+	} else {
+		w.WriteByte(0xff)
+		binary.Write(w, binary.LittleEndian, val)
+	}
 }

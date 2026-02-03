@@ -12,7 +12,6 @@ import (
 	"github.com/dominant-strategies/go-quai/common/hexutil"
 	"github.com/dominant-strategies/go-quai/crypto/musig2"
 	"github.com/dominant-strategies/go-quai/log"
-	ltcchainhash "github.com/dominant-strategies/ltcd/chaincfg/chainhash"
 	bchchainhash "github.com/gcash/bchd/chaincfg/chainhash"
 	"google.golang.org/protobuf/proto"
 )
@@ -840,7 +839,7 @@ func AuxPowTxHash(PowID PowID, tx []byte) common.Hash {
 	case SHA_BCH:
 		return common.Hash(bchchainhash.DoubleHashH(tx))
 	case Scrypt:
-		return common.Hash(ltcchainhash.DoubleHashH(tx))
+		return common.Hash(btcchainhash.DoubleHashH(tx))
 	}
 	return common.Hash{}
 }
