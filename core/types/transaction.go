@@ -69,13 +69,11 @@ type Transaction struct {
 	time  time.Time // Time first seen locally (spam avoidance)
 
 	// caches
-	hash       atomic.Value
-	size       atomic.Value
-	from       atomic.Value
-	toChain    atomic.Value
-	fromChain  atomic.Value
-	confirmCtx atomic.Value // Context at which the ETX may be confirmed
-	local      atomic.Value // Whether the transaction is local
+	hash      atomic.Value
+	size      atomic.Value
+	from      atomic.Value
+	fromChain atomic.Value
+	local     atomic.Value // Whether the transaction is local
 }
 
 // NewTx creates a new transaction.

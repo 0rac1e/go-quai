@@ -118,10 +118,6 @@ func (tx *QuaiTx) setEcdsaSignatureValues(chainID, v, r, s *big.Int) {
 	tx.ChainID, tx.V, tx.R, tx.S = chainID, v, r, s
 }
 
-func (tx *QuaiTx) isCoinbase() bool {
-	panic("quai TX does not have isCoinbase field")
-}
-
 func (tx *QuaiTx) setEtxType(typ uint64) {
 	panic("quai TX does not have set etx type method")
 }

@@ -1,47 +1,101 @@
-# Go Quai
-The reference implementation of the Quai protocol, written in Go.
+# Quai Client
 
-[![API Reference](
-https://camo.githubusercontent.com/915b7be44ada53c290eb157634330494ebe3e30a/68747470733a2f2f676f646f632e6f72672f6769746875622e636f6d2f676f6c616e672f6764646f3f7374617475732e737667
-)](https://pkg.go.dev/github.com/dominant-strategies/go-quai/common)
-[![Go Report Card](https://goreportcard.com/badge/github.com/dominant-strategies/go-quai)](https://goreportcard.com/report/github.com/dominant-strategies/go-quai)
-[![Discord](https://img.shields.io/badge/discord-join%20chat-blue.svg)](https://discord.gg/s8y8asPwNC)
+A minimal Go client library for interacting with Quai Network nodes via RPC.
+
+## Overview
+
+This is a streamlined version of the go-quai codebase, containing only the essential packages needed for:
+- Sending transactions to Quai Network
+- Querying blockchain state
+- Interacting with smart contracts
+
+## Installation
+
+```go
+go get github.com/dominant-strategies/go-quai
+```
 
 ## Usage
-### Building from source
-Once you have the necessary [prerequisites](#prerequisites), clone the `go-quai` repository and navigate to it using:
 
-```shell
-git clone https://github.com/dominant-strategies/go-quai.git
-cd go-quai
-make go-quai
+### Basic Client Usage
+
+```go
+package main
+
+import (
+    "context"
+    "log"
+    
+    "github.com/dominant-strategies/go-quai/quaiclient/ethclient"
+)
+
+func main() {
+    // Connect to a Quai node
+    client, err := ethclient.Dial("http://localhost:8545")
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer client.Close()
+    
+    // Get the current block number
+    blockNumber, err := client.BlockNumber(context.Background())
+    if err != nil {
+        log.Fatal(err)
+    }
+    log.Printf("Current block: %d", blockNumber)
+}
 ```
 
-After a successful build, the binary will be located at `build/bin/go-quai`.
+### Sending Transactions
 
-### Running a node
-To run a go-quai node, simply execute the `go-quai start` command. Be sure to specify the parameters you wish to use, such as your coinbase address (if you plan on mining), and which slices you wish to participate in.
+```go
+// Get the nonce for the sender
+nonce, err := client.PendingNonceAt(ctx, fromAddress)
 
-For example, here is the run command for miner (0x00a3e45aa16163F2663015b6695894D918866d19) in cyprus-1 (zone-0-0) on the "garden" test network:
-```shell
-./build/bin/go-quai start --node.slices "[0 0]" --node.coinbases "0x00a3e45aa16163F2663015b6695894D918866d19" --node.environment "garden"
+// Get suggested gas price  
+gasPrice, err := client.SuggestGasPrice(ctx)
+
+// Create and sign transaction
+tx := types.NewTransaction(nonce, toAddress, value, gasLimit, gasPrice, data)
+signedTx, err := types.SignTx(tx, types.NewEIP155Signer(chainID), privateKey)
+
+// Send transaction
+err = client.SendTransaction(ctx, signedTx)
 ```
 
-For the full list of available options and their default values, consult the help menu:
-```shell
-./build/go-quai --help
+## Package Structure
+
+```
+.
+├── quaiclient/         # RPC client implementations
+│   └── ethclient/      # Ethereum-compatible client API
+├── common/             # Common types and utilities
+├── core/types/         # Transaction and block types  
+├── crypto/             # Cryptographic functions
+├── rlp/                # RLP encoding/decoding
+├── rpc/                # JSON-RPC client
+├── log/                # Logging utilities
+└── params/             # Network parameters
 ```
 
-All configuration options may be supplied in a config file too, located in the directory specified by `--global.config-dir`. Note specified on the command-line will override options specified in the config file.
+## API Reference
 
-### Running tests
-To run the included unit tests, run the following command:
-```
-./build/go-quai test
-```
+### ethclient.Client
 
-## Contributing
-We welcome community contributions! If you find a bug, have a feature request, or would like to help out with development, we would love to hear from you; no fix is too small. Please take a look at `[CONTRIBUTING.md](CONTRIBUTING.md)` for guidelines for contributing to the project. 
+Key methods:
+- `Dial(url)` - Connect to RPC endpoint
+- `BlockByNumber(ctx, number)` - Get block by number
+- `BlockByHash(ctx, hash)` - Get block by hash
+- `TransactionByHash(ctx, hash)` - Get transaction
+- `TransactionReceipt(ctx, hash)` - Get transaction receipt
+- `BalanceAt(ctx, address, block)` - Get account balance
+- `NonceAt(ctx, address, block)` - Get account nonce
+- `PendingNonceAt(ctx, address)` - Get pending nonce
+- `SuggestGasPrice(ctx)` - Get suggested gas price
+- `EstimateGas(ctx, msg)` - Estimate gas for call
+- `CallContract(ctx, msg, block)` - Execute contract call
+- `SendTransaction(ctx, tx)` - Send signed transaction
 
 ## License
-This software is licensed under the GNU Genreral Public License, Version 3. See [LICENSE](LICENSE) for details.
+
+This software is licensed under the GNU General Public License, Version 3. See [LICENSE](LICENSE) for details.

@@ -1,12 +1,9 @@
 package musig2
 
 import (
-	// removed: "crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"sort"
-	"strings"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
@@ -146,21 +143,6 @@ type SigningSession struct {
 
 // Ensure SigningSession implements MuSig2SigningSession interface
 var _ MuSig2SigningSession = (*SigningSession)(nil)
-
-// sortKeys sorts public keys lexicographically by their compressed serialization
-func sortKeys(keys []*btcec.PublicKey) []*btcec.PublicKey {
-	sorted := make([]*btcec.PublicKey, len(keys))
-	copy(sorted, keys)
-
-	sort.Slice(sorted, func(i, j int) bool {
-		return strings.Compare(
-			hex.EncodeToString(sorted[i].SerializeCompressed()),
-			hex.EncodeToString(sorted[j].SerializeCompressed()),
-		) < 0
-	})
-
-	return sorted
-}
 
 // NewSigningSession creates a new signing session for a message with another participant
 func (m *Manager) NewSigningSession(message []byte, otherParticipantIndex int) (MuSig2SigningSession, error) {

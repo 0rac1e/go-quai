@@ -1142,12 +1142,6 @@ func (ph *PendingHeader) ProtoDecode(protoPendingHeader *ProtoPendingHeader, loc
 	return nil
 }
 
-// "external" pending header encoding. used for rlp
-type extPendingHeader struct {
-	Wo      *WorkObject
-	Termini Termini
-}
-
 func (t Termini) RPCMarshalTermini() map[string]interface{} {
 	result := map[string]interface{}{
 		"domTermini": t.DomTermini(),

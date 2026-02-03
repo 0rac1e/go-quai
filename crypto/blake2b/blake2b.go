@@ -34,12 +34,6 @@ const (
 )
 
 var (
-	useAVX2 bool
-	useAVX  bool
-	useSSE4 bool
-)
-
-var (
 	errKeySize  = errors.New("blake2b: invalid key size")
 	errHashSize = errors.New("blake2b: invalid hash size")
 )
