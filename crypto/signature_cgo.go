@@ -25,7 +25,7 @@ import (
 	"fmt"
 
 	"github.com/dominant-strategies/go-quai/common/math"
-	"github.com/ledgerwatch/secp256k1"
+	"github.com/dominant-strategies/go-quai/crypto/secp256k1"
 )
 
 // Ecrecover returns the uncompressed public key that created the given signature.
