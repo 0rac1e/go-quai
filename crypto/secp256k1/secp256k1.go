@@ -1,66 +1,137 @@
-// Copyright 2015 Jeffrey Wilcke, Felix Lange, Gustav Simonsson. All rights reserved.
-// Use of this source code is governed by a BSD-style license that can be found in
-// the LICENSE file.
-
-// Package secp256k1 wraps the bitcoin secp256k1 C library.
-// This package re-exports go-ethereum's secp256k1 implementation for compatibility.
+// Package secp256k1 provides secp256k1 elliptic curve operations.
+// This is a pure Go implementation using decred/dcrd/dcrec/secp256k1.
 package secp256k1
 
 import (
 	"crypto/elliptic"
+	"errors"
 	"math/big"
 
-	ethsecp "github.com/ethereum/go-ethereum/crypto/secp256k1"
+	"github.com/decred/dcrd/dcrec/secp256k1/v4"
+	decred_ecdsa "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
 )
 
-// Re-export errors from go-ethereum's secp256k1
 var (
-	ErrInvalidMsgLen       = ethsecp.ErrInvalidMsgLen
-	ErrInvalidSignatureLen = ethsecp.ErrInvalidSignatureLen
-	ErrInvalidRecoveryID   = ethsecp.ErrInvalidRecoveryID
-	ErrInvalidKey          = ethsecp.ErrInvalidKey
-	ErrInvalidPubkey       = ethsecp.ErrInvalidPubkey
-	ErrSignFailed          = ethsecp.ErrSignFailed
-	ErrRecoverFailed       = ethsecp.ErrRecoverFailed
+	ErrInvalidMsgLen       = errors.New("invalid message length, need 32 bytes")
+	ErrInvalidSignatureLen = errors.New("invalid signature length")
+	ErrInvalidRecoveryID   = errors.New("invalid signature recovery id")
+	ErrInvalidKey          = errors.New("invalid private key")
+	ErrInvalidPubkey       = errors.New("invalid public key")
+	ErrSignFailed          = errors.New("signing failed")
+	ErrRecoverFailed       = errors.New("recovery failed")
 )
 
-// Sign creates a recoverable ECDSA signature.
-// The produced signature is in the 65-byte [R || S || V] format where V is 0 or 1.
-//
-// The caller is responsible for ensuring that msg cannot be chosen
-// directly by an attacker. It is usually preferable to use a cryptographic
-// hash function on any input before handing it to this function.
+const (
+	SignatureLength  = 65
+	RecoveryIDOffset = 64
+)
+
 func Sign(msg []byte, seckey []byte) ([]byte, error) {
-	return ethsecp.Sign(msg, seckey)
+	if len(msg) != 32 {
+		return nil, ErrInvalidMsgLen
+	}
+	if len(seckey) != 32 {
+		return nil, ErrInvalidKey
+	}
+
+	var priv secp256k1.PrivateKey
+	if overflow := priv.Key.SetByteSlice(seckey); overflow || priv.Key.IsZero() {
+		return nil, ErrInvalidKey
+	}
+	defer priv.Zero()
+
+	sig := decred_ecdsa.SignCompact(&priv, msg, false)
+	v := sig[0] - 27
+	copy(sig, sig[1:])
+	sig[RecoveryIDOffset] = v
+	return sig, nil
 }
 
-// RecoverPubkey returns the public key of the signer.
-// msg must be the 32-byte hash of the message to be signed.
-// sig must be a 65-byte compact ECDSA signature containing the
-// recovery id as the last element.
 func RecoverPubkey(msg []byte, sig []byte) ([]byte, error) {
-	return ethsecp.RecoverPubkey(msg, sig)
+	if len(msg) != 32 {
+		return nil, ErrInvalidMsgLen
+	}
+	if len(sig) != SignatureLength {
+		return nil, ErrInvalidSignatureLen
+	}
+
+	btcsig := make([]byte, SignatureLength)
+	btcsig[0] = sig[RecoveryIDOffset] + 27
+	copy(btcsig[1:], sig)
+
+	pub, _, err := decred_ecdsa.RecoverCompact(btcsig, msg)
+	if err != nil {
+		return nil, ErrRecoverFailed
+	}
+	return pub.SerializeUncompressed(), nil
 }
 
-// VerifySignature checks that the given pubkey created signature over message.
-// The signature should be in [R || S] format.
 func VerifySignature(pubkey, msg, signature []byte) bool {
-	return ethsecp.VerifySignature(pubkey, msg, signature)
+	if len(signature) != 64 {
+		return false
+	}
+	var r, s secp256k1.ModNScalar
+	if r.SetByteSlice(signature[:32]) {
+		return false
+	}
+	if s.SetByteSlice(signature[32:]) {
+		return false
+	}
+	sig := decred_ecdsa.NewSignature(&r, &s)
+	key, err := secp256k1.ParsePubKey(pubkey)
+	if err != nil {
+		return false
+	}
+	if s.IsOverHalfOrder() {
+		return false
+	}
+	return sig.Verify(msg, key)
 }
 
-// DecompressPubkey parses a public key in the 33-byte compressed format.
-// It returns non-nil coordinates if the public key is valid.
 func DecompressPubkey(pubkey []byte) (x, y *big.Int) {
-	return ethsecp.DecompressPubkey(pubkey)
+	if len(pubkey) != 33 {
+		return nil, nil
+	}
+	key, err := secp256k1.ParsePubKey(pubkey)
+	if err != nil {
+		return nil, nil
+	}
+	return key.X(), key.Y()
 }
 
-// CompressPubkey encodes a public key to 33-byte compressed format.
 func CompressPubkey(x, y *big.Int) []byte {
-	return ethsecp.CompressPubkey(x, y)
+	var xVal, yVal secp256k1.FieldVal
+	xVal.SetByteSlice(x.Bytes())
+	yVal.SetByteSlice(y.Bytes())
+	return secp256k1.NewPublicKey(&xVal, &yVal).SerializeCompressed()
 }
 
-// S256 returns a BitCurve which implements secp256k1.
-// This is compatible with elliptic.Curve interface.
 func S256() elliptic.Curve {
-	return ethsecp.S256()
+	return btCurve{secp256k1.S256()}
+}
+
+type btCurve struct {
+	*secp256k1.KoblitzCurve
+}
+
+func (curve btCurve) Marshal(x, y *big.Int) []byte {
+	byteLen := (curve.Params().BitSize + 7) / 8
+	ret := make([]byte, 1+2*byteLen)
+	ret[0] = 4
+	x.FillBytes(ret[1 : 1+byteLen])
+	y.FillBytes(ret[1+byteLen : 1+2*byteLen])
+	return ret
+}
+
+func (curve btCurve) Unmarshal(data []byte) (x, y *big.Int) {
+	byteLen := (curve.Params().BitSize + 7) / 8
+	if len(data) != 1+2*byteLen {
+		return nil, nil
+	}
+	if data[0] != 4 {
+		return nil, nil
+	}
+	x = new(big.Int).SetBytes(data[1 : 1+byteLen])
+	y = new(big.Int).SetBytes(data[1+byteLen:])
+	return
 }

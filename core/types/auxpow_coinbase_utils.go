@@ -2,18 +2,13 @@ package types
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 
-	btcblockchain "github.com/btcsuite/btcd/blockchain"
-	"github.com/btcsuite/btcd/chaincfg/chainhash"
 	"github.com/dominant-strategies/go-quai/common"
-	ltcblockchain "github.com/dominant-strategies/ltcd/blockchain"
-	ltcchainhash "github.com/dominant-strategies/ltcd/chaincfg/chainhash"
-	bchblockchain "github.com/gcash/bchd/blockchain"
-	bchchainhash "github.com/gcash/bchd/chaincfg/chainhash"
 )
 
 // ExtractSealHashFromCoinbase extracts the seal hash from the coinbase scriptSig format.
@@ -250,56 +245,44 @@ func BuildCoinbaseScriptSigWithNonce(blockHeight uint32, extraNonce1 uint32, ext
 	return buf.Bytes()
 }
 
-// VerifyMerkleProof verifies a merkle proof for a transaction at index 0 (coinbase)
-// merkleBranch contains the sibling hashes from leaf to root
+// CalculateMerkleRoot verifies a merkle proof for a transaction at index 0 (coinbase)
+// merkleBranch contains the sibling hashes from leaf to root.
+// This is a CGO-free implementation using pure Go double SHA256.
 func CalculateMerkleRoot(powId PowID, coinbaseTx []byte, merkleBranch [][]byte) [common.HashLength]byte {
-
+	// All PoW types (Kawpow, SHA_BTC, Scrypt, SHA_BCH) use the same merkle hashing algorithm:
+	// double SHA256 of concatenated hashes. The difference is only in how the transaction
+	// hash is computed (handled by AuxPowTxHash).
 	switch powId {
-	case Kawpow, SHA_BTC:
+	case Kawpow, SHA_BTC, Scrypt, SHA_BCH:
 		// Start with the transaction hash
-		currentHash := chainhash.Hash(AuxPowTxHash(powId, coinbaseTx))
+		currentHash := AuxPowTxHash(powId, coinbaseTx)
 
 		// For coinbase (index 0), we always take the right branch
 		// and our hash goes on the left
 		for _, siblingBytes := range merkleBranch {
-			var sibling chainhash.Hash
+			var sibling [32]byte
 			copy(sibling[:], siblingBytes)
 
 			// Since we're at index 0 (coinbase), we're always the left child
-			currentHash = btcblockchain.HashMerkleBranches(&currentHash, &sibling)
-		}
-		return currentHash
-	case Scrypt:
-		// Start with the transaction hash
-		currentHash := ltcchainhash.Hash(AuxPowTxHash(powId, coinbaseTx))
-
-		// For coinbase (index 0), we always take the right branch
-		// and our hash goes on the left
-		for _, siblingBytes := range merkleBranch {
-			var sibling ltcchainhash.Hash
-			copy(sibling[:], siblingBytes)
-
-			// Since we're at index 0 (coinbase), we're always the left child
-			currentHash = ltcblockchain.HashMerkleBranches(&currentHash, &sibling)
-		}
-		return currentHash
-	case SHA_BCH:
-		// Start with the transaction hash
-		currentHash := bchchainhash.Hash(AuxPowTxHash(powId, coinbaseTx))
-
-		// For coinbase (index 0), we always take the right branch
-		// and our hash goes on the left
-		for _, siblingBytes := range merkleBranch {
-			var sibling bchchainhash.Hash
-			copy(sibling[:], siblingBytes)
-
-			// Since we're at index 0 (coinbase), we're always the left child
-			currentHash = *bchblockchain.HashMerkleBranches(&currentHash, &sibling)
+			// HashMerkleBranches concatenates left || right and performs double SHA256
+			currentHash = hashMerkleBranches(currentHash, sibling)
 		}
 		return currentHash
 	default:
 		return [common.HashLength]byte{}
 	}
+}
+
+// hashMerkleBranches takes two hashes, concatenates them, and returns the double SHA256 hash.
+// This is the standard Bitcoin merkle tree hash function used by BTC, LTC, BCH, and others.
+func hashMerkleBranches(left, right [32]byte) [32]byte {
+	// Concatenate left and right hashes
+	var combined [64]byte
+	copy(combined[:32], left[:])
+	copy(combined[32:], right[:])
+
+	// Double SHA256: SHA256(SHA256(data))
+	return doubleSHA256(combined[:])
 }
 
 // encodeHeightForBIP34 encodes block height in minimal little-endian format
@@ -641,12 +624,11 @@ func CalculateMerkleSlot(chainID uint32, merkleNonce uint32, merkleSize uint32) 
 	return rand % merkleSize
 }
 
-// doubleSHA256 performs double SHA256 hashing
+// doubleSHA256 performs double SHA256 hashing: SHA256(SHA256(data))
+// This is the standard hash function used in Bitcoin/Litecoin/BCH merkle trees.
 func doubleSHA256(data []byte) [32]byte {
-	first := chainhash.DoubleHashB(data)
-	var result [32]byte
-	copy(result[:], first)
-	return result
+	first := sha256.Sum256(data)
+	return sha256.Sum256(first[:])
 }
 
 // HasWitnessCommitment detects if coinbase output bytes contain a witness commitment.
